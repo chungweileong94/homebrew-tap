@@ -11,8 +11,10 @@ import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 
-FEED = "https://blob.superlogical.com/public/rex-app/snapshot/appcast.xml"
-PREFIX = "https://blob.superlogical.com/public/rex-app/snapshot/"
+HOST = "dl.superlogical.com"
+PREFIX = f"https://{HOST}/public/rex-app/snapshot/"
+LEGACY_PREFIX = "https://blob.superlogical.com/public/rex-app/snapshot/"
+FEED = PREFIX + "appcast.xml"
 SPARKLE = "{http://www.andymatuschak.org/xml-namespaces/sparkle}"
 PUBLIC_KEY = "jG2oqfrStpD6pfzWIBAHHbER3yTLaZWToni8eZiBzxE="
 MAX_DMG = 512 * 1024 * 1024
@@ -38,7 +40,7 @@ class Release:
 
 def validate_url(url):
     parsed = urllib.parse.urlsplit(url)
-    if (parsed.scheme != "https" or parsed.netloc != "blob.superlogical.com"
+    if (parsed.scheme != "https" or parsed.netloc != HOST
             or parsed.query or parsed.fragment
             or not re.fullmatch(r"/public/rex-app/snapshot/(?:appcast\.xml|Rex-[0-9]+\.[0-9]+\.[0-9]+-[0-9]+\.dmg)", parsed.path)):
         raise ValueError("Unexpected vendor URL")
@@ -76,8 +78,10 @@ def parse_feed(data):
         enclosure = item.find("enclosure")
         if enclosure is None:
             raise ValueError("Missing release download")
-        url = validate_url(enclosure.attrib.get("url", ""))
-        if url != f"{PREFIX}Rex-{version}-{build}.dmg":
+        filename = f"Rex-{version}-{build}.dmg"
+        url = PREFIX + filename
+        # The new feed host still advertises some enclosures on the old host.
+        if enclosure.attrib.get("url") not in (url, LEGACY_PREFIX + filename):
             raise ValueError("Download URL does not match release version")
         size = int(enclosure.attrib.get("length", "0"))
         if not 512 <= size <= MAX_DMG:
