@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.request import Request
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import update_rex as updater
@@ -37,26 +38,27 @@ class UpdaterTests(unittest.TestCase):
                 updater.parse_feed(feed(version=version))
 
     def test_rejects_bad_urls(self):
-        for url in ['http://dl.superlogical.com/public/rex-app/snapshot/appcast.xml',
-                    'https://dl.superlogical.com.evil.test/public/rex-app/snapshot/appcast.xml',
-                    'https://dl.superlogical.com@evil.test/public/rex-app/snapshot/appcast.xml',
+        for url in ['http://dl.superlogical.com/public/rex-app/stable/appcast.xml',
+                    'https://dl.superlogical.com.evil.test/public/rex-app/stable/appcast.xml',
+                    'https://dl.superlogical.com@evil.test/public/rex-app/stable/appcast.xml',
                     updater.FEED + '?token=x', updater.FEED + '#x',
-                    'https://dl.superlogical.com/public/rex-app/snapshot/../evil.dmg']:
+                    updater.FEED + '\n', updater.PREFIX + 'latest.dmg',
+                    updater.PREFIX + '../stable/Rex-0.1.0-1409.dmg']:
             with self.subTest(url=url), self.assertRaises(ValueError):
                 updater.validate_url(url)
 
-    def test_snapshot_channel_is_exclusive(self):
-        self.assertEqual(updater.FEED, "https://dl.superlogical.com/public/rex-app/snapshot/appcast.xml")
+    def test_stable_channel_is_exclusive(self):
+        self.assertEqual(updater.FEED, "https://dl.superlogical.com/public/rex-app/stable/appcast.xml")
         self.assertEqual(updater.validate_url(updater.FEED), updater.FEED)
         self.assertIn(updater.FEED, CASK)
-        for channel in ["preview", "stable", "snapshot/../preview"]:
-            url = updater.FEED.replace("/snapshot/", f"/{channel}/")
+        for channel in ["preview", "snapshot", "snapshot/../stable"]:
+            url = updater.FEED.replace("/stable/", f"/{channel}/")
             with self.subTest(channel=channel), self.assertRaises(ValueError):
                 updater.validate_url(url)
             with self.assertRaises(ValueError):
                 updater.parse_feed(feed(url=f"https://dl.superlogical.com/public/rex-app/{channel}/Rex-0.1.0-1409.dmg"))
             with self.assertRaises(ValueError):
-                updater.current_version(CASK.replace("/snapshot/", f"/{channel}/"))
+                updater.current_version(CASK.replace("/stable/", f"/{channel}/"))
 
     def test_normalizes_legacy_enclosure_to_canonical_host(self):
         legacy = updater.LEGACY_PREFIX + "Rex-0.1.0-1409.dmg"
@@ -71,15 +73,17 @@ class UpdaterTests(unittest.TestCase):
                 with self.subTest(url=url), self.assertRaises(ValueError):
                     updater.parse_feed(feed(url=url))
         for url in [
-            "https://evil.test/public/rex-app/snapshot/Rex-0.1.0-1409.dmg",
+            "https://evil.test/public/rex-app/stable/Rex-0.1.0-1409.dmg",
             "https://blob.superlogical.com/public/rex-app/preview/Rex-0.1.0-1409.dmg",
         ]:
             with self.subTest(url=url), self.assertRaises(ValueError):
                 updater.parse_feed(feed(url=url))
 
-    def test_rejects_off_host_redirect(self):
-        with self.assertRaises(ValueError):
-            updater.SafeRedirect().redirect_request(None, None, 302, '', {}, 'https://evil.test/rex.dmg')
+    def test_rejects_redirect_to_other_host_or_release(self):
+        url = updater.PREFIX + 'Rex-0.1.0-1409.dmg'
+        for target in ['https://evil.test/rex.dmg', updater.PREFIX + 'Rex-0.1.0-1410.dmg']:
+            with self.subTest(target=target), self.assertRaises(ValueError):
+                updater.SafeRedirect().redirect_request(Request(url), None, 302, '', {}, target)
 
     def test_rejects_signature_and_size(self):
         for kwargs in [{"signature": "bad"}, {"signature": ""}, {"size": "0"}, {"size": str(updater.MAX_DMG + 1)}]:
@@ -87,7 +91,7 @@ class UpdaterTests(unittest.TestCase):
                 updater.parse_feed(feed(**kwargs))
 
     def test_rejects_xml_entities_and_oversized_feed(self):
-        for data in [b'<!DOCTYPE rss [<!ENTITY x "y">]><rss/>', b'x' * (2 * 1024 * 1024 + 1), b'<rss/>']:
+        for data in [b'<!DOCTYPE rss [<!ENTITY x "y">]><rss/>', b'x' * (updater.MAX_FEED + 1), b'<rss/>']:
             with self.assertRaises(ValueError):
                 updater.parse_feed(data)
 
@@ -112,9 +116,13 @@ class UpdaterTests(unittest.TestCase):
         self.assertEqual(sum(a != b for a, b in zip(CASK.splitlines(), result.splitlines())), 2)
 
     def test_refuses_downgrade_and_changed_minimum(self):
-        for release in [updater.parse_feed(feed(version="0.0.1", build="1")), updater.parse_feed(feed(build="999999", minimum="16.0"))]:
-            with self.assertRaises(ValueError):
-                updater.updated_content(CASK, release, "a" * 64)
+        version, build = updater.VERSION_LINE.search(CASK).groups()
+        older = updater.parse_feed(feed(version=version, build=str(int(build) - 1)))
+        newer = updater.parse_feed(feed(version=version, build=str(int(build) + 1), minimum="16.0"))
+        with self.assertRaisesRegex(ValueError, "Refusing to downgrade"):
+            updater.updated_content(CASK, older, "a" * 64)
+        with self.assertRaisesRegex(ValueError, "Minimum macOS changed"):
+            updater.updated_content(CASK, newer, "a" * 64)
 
     def test_same_release_unchanged_or_tampered(self):
         version, build = updater.VERSION_LINE.search(CASK).groups()
@@ -146,9 +154,38 @@ class UpdaterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'rex.rb'
             path.write_text(CASK)
-            with patch.object(updater, 'open_vendor', return_value=io.BytesIO(feed(version=version, build=build))), patch.object(updater, 'download_hash') as download:
+            appcast = (ROOT / 'tests/fixtures/rex-stable-appcast.xml').read_bytes()
+            with patch.object(updater, 'open_vendor', return_value=io.BytesIO(appcast)), \
+                    patch.object(updater, 'parse_feed', return_value=updater.parse_feed(feed(version=version, build=build))), \
+                    patch.object(updater, 'download_hash') as download:
                 updater.update(path)
                 download.assert_not_called()
+            self.assertEqual(path.read_text(), CASK)
+
+    def test_verifies_vendor_appcast(self):
+        appcast = (ROOT / 'tests/fixtures/rex-stable-appcast.xml').read_bytes()
+        release = updater.parse_feed(updater.verify_feed(appcast))
+        self.assertEqual(release.key, (1, 0, 0, 2275))
+        self.assertEqual(release.url, updater.PREFIX + 'Rex-1.0.0-2275.dmg')
+
+    def test_rejects_unsigned_or_malformed_appcast(self):
+        appcast = (ROOT / 'tests/fixtures/rex-stable-appcast.xml').read_bytes()
+        for data in [feed(), appcast.replace(b'length: 1303', b'length: 1304'),
+                     appcast + b'<rss/>', b'x' * (updater.MAX_FEED + 1)]:
+            with self.subTest(size=len(data)), self.assertRaises(ValueError):
+                updater.verify_feed(data)
+
+    def test_update_rejects_tampered_appcast_before_using_release(self):
+        appcast = (ROOT / 'tests/fixtures/rex-stable-appcast.xml').read_bytes()
+        tampered = appcast.replace(b'Stable 2275', b'Stable 2276')
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'rex.rb'
+            path.write_text(CASK)
+            with patch.object(updater, 'open_vendor', return_value=io.BytesIO(tampered)), \
+                    patch.object(updater, 'parse_feed') as parse:
+                with self.assertRaises(subprocess.CalledProcessError):
+                    updater.update(path)
+                parse.assert_not_called()
             self.assertEqual(path.read_text(), CASK)
 
     def test_bad_signature_rejected_by_openssl(self):

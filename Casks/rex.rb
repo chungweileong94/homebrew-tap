@@ -1,14 +1,14 @@
 cask "rex" do
-  version "1.0.0,2254"
-  sha256 "8da8b6e950b56ffb0821043f250602d6a5cda97a7f18fcbb72393f7d8180e14e"
+  version "1.0.0,2275"
+  sha256 "6c3919eec1b5cca825a98fcbbcc49369d9663ae091cf3ec81db4a14d40a46dbd"
 
-  url "https://dl.superlogical.com/public/rex-app/snapshot/Rex-#{version.csv.first}-#{version.csv.second}.dmg"
+  url "https://dl.superlogical.com/public/rex-app/stable/Rex-#{version.csv.first}-#{version.csv.second}.dmg"
   name "Rex"
-  desc "Terminal emulator and multiplexer (snapshot)"
+  desc "Terminal emulator and multiplexer"
   homepage "https://www.superlogical.com/rex"
 
   livecheck do
-    url "https://dl.superlogical.com/public/rex-app/snapshot/appcast.xml"
+    url "https://dl.superlogical.com/public/rex-app/stable/appcast.xml"
     strategy :sparkle
   end
 

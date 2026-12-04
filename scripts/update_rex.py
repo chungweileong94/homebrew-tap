@@ -1,4 +1,4 @@
-"""Update only Rex's version and checksum after validating a signed vendor DMG."""
+"""Update Rex's cask from the vendor's signed stable appcast and DMG."""
 import argparse
 import base64
 from dataclasses import dataclass
@@ -7,19 +7,23 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
-import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 
 HOST = "dl.superlogical.com"
-PREFIX = f"https://{HOST}/public/rex-app/snapshot/"
-LEGACY_PREFIX = "https://blob.superlogical.com/public/rex-app/snapshot/"
+PREFIX = f"https://{HOST}/public/rex-app/stable/"
+LEGACY_PREFIX = "https://blob.superlogical.com/public/rex-app/stable/"
 FEED = PREFIX + "appcast.xml"
 SPARKLE = "{http://www.andymatuschak.org/xml-namespaces/sparkle}"
 PUBLIC_KEY = "jG2oqfrStpD6pfzWIBAHHbER3yTLaZWToni8eZiBzxE="
+MAX_FEED = 2 * 1024 * 1024
 MAX_DMG = 512 * 1024 * 1024
 VERSION = re.compile(r"[0-9]+(?:\.[0-9]+){2}")
 BUILD = re.compile(r"[0-9]+")
+VENDOR_URL = re.compile(re.escape(PREFIX) + rf"(?:appcast\.xml|Rex-{VERSION.pattern}-{BUILD.pattern}\.dmg)")
+FEED_SIGNATURE = re.compile(
+    rb"<!-- sparkle-signatures:\r?\nedSignature: ([A-Za-z0-9+/=]+)\r?\nlength: ([0-9]+)\r?\n-->[ \t\r\n]*\Z"
+)
 VERSION_LINE = re.compile(r'^  version "([0-9]+\.[0-9]+\.[0-9]+),([0-9]+)"$', re.M)
 HASH_LINE = re.compile(r'^  sha256 "([0-9a-f]{64})"$', re.M)
 
@@ -39,10 +43,7 @@ class Release:
 
 
 def validate_url(url):
-    parsed = urllib.parse.urlsplit(url)
-    if (parsed.scheme != "https" or parsed.netloc != HOST
-            or parsed.query or parsed.fragment
-            or not re.fullmatch(r"/public/rex-app/snapshot/(?:appcast\.xml|Rex-[0-9]+\.[0-9]+\.[0-9]+-[0-9]+\.dmg)", parsed.path)):
+    if not VENDOR_URL.fullmatch(url):
         raise ValueError("Unexpected vendor URL")
     return url
 
@@ -50,6 +51,8 @@ def validate_url(url):
 class SafeRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         validate_url(newurl)
+        if newurl != req.full_url:
+            raise ValueError("Vendor redirect changed the requested URL")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
@@ -65,7 +68,7 @@ def open_vendor(url):
 
 
 def parse_feed(data):
-    if len(data) > 2 * 1024 * 1024 or b"<!DOCTYPE" in data.upper() or b"<!ENTITY" in data.upper():
+    if len(data) > MAX_FEED or b"<!DOCTYPE" in data.upper() or b"<!ENTITY" in data.upper():
         raise ValueError("Unsafe or oversized feed")
     root = ET.fromstring(data)
     releases = []
@@ -80,15 +83,13 @@ def parse_feed(data):
             raise ValueError("Missing release download")
         filename = f"Rex-{version}-{build}.dmg"
         url = PREFIX + filename
-        # The new feed host still advertises some enclosures on the old host.
+        # The appcast may advertise the blob host, which redirects to the canonical URL.
         if enclosure.attrib.get("url") not in (url, LEGACY_PREFIX + filename):
             raise ValueError("Download URL does not match release version")
         size = int(enclosure.attrib.get("length", "0"))
         if not 512 <= size <= MAX_DMG:
             raise ValueError("Unexpected DMG size")
-        signature = base64.b64decode(enclosure.attrib.get(SPARKLE + "edSignature", ""), validate=True)
-        if len(signature) != 64:
-            raise ValueError("Missing or invalid Ed25519 signature")
+        signature = decode_signature(enclosure.attrib.get(SPARKLE + "edSignature", ""))
         release = Release(version, build, url, size, signature, minimum)
         if any(r.key == release.key and r != release for r in releases):
             raise ValueError("Conflicting duplicate release")
@@ -111,6 +112,13 @@ def current_version(content):
     return tuple(map(int, version.split("."))) + (int(build),)
 
 
+def decode_signature(value):
+    signature = base64.b64decode(value, validate=True)
+    if len(signature) != 64:
+        raise ValueError("Missing or invalid Ed25519 signature")
+    return signature
+
+
 def verify_signature(path, signature):
     with tempfile.TemporaryDirectory() as directory:
         key = Path(directory) / "public.der"
@@ -120,6 +128,21 @@ def verify_signature(path, signature):
         subprocess.run(["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", str(key),
                         "-keyform", "DER", "-rawin", "-in", str(path), "-sigfile", str(sig)],
                        check=True, capture_output=True, timeout=60)
+
+
+def verify_feed(data):
+    if len(data) > MAX_FEED:
+        raise ValueError("Oversized appcast")
+    trailer = FEED_SIGNATURE.search(data)
+    if trailer is None or int(trailer[2]) != trailer.start():
+        raise ValueError("Missing or invalid signed appcast trailer")
+    body = data[:trailer.start()]
+    signature = decode_signature(trailer[1])
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "appcast.xml"
+        path.write_bytes(body)
+        verify_signature(path, signature)
+    return body
 
 
 def download_hash(release):
@@ -164,7 +187,7 @@ def update(path, verify_current=False):
     content = path.read_text()
     old = current_version(content)
     with open_vendor(FEED) as response:
-        release = parse_feed(response.read(2 * 1024 * 1024 + 1))
+        release = parse_feed(verify_feed(response.read(MAX_FEED + 1)))
     if release.key < old:
         raise ValueError("Refusing to downgrade Rex")
     if release.minimum_macos != "15.0":
