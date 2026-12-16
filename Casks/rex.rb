@@ -1,6 +1,6 @@
 cask "rex" do
-  version "1.0.0,2275"
-  sha256 "6c3919eec1b5cca825a98fcbbcc49369d9663ae091cf3ec81db4a14d40a46dbd"
+  version "1.0.1,2429"
+  sha256 "e565863659465119fcdc2e21950b0a252445d8897adab23e090ad527d1c80ca3"
 
   url "https://dl.superlogical.com/public/rex-app/stable/Rex-#{version.csv.first}-#{version.csv.second}.dmg"
   name "Rex"
