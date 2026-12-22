@@ -1,8 +1,8 @@
 class SkillsSync < Formula
   desc "Manage agent skills and sync reviewed revisions between machines"
   homepage "https://github.com/chungweileong94/skills-sync"
-  url "https://registry.npmjs.org/@chungwei/skills-sync/-/skills-sync-0.5.0.tgz"
-  sha256 "299f543bb6f94ac277ed8cca9ca539661ff4b79d1f0f25d2330210f66b7be72b"
+  url "https://registry.npmjs.org/@chungwei/skills-sync/-/skills-sync-0.6.0.tgz"
+  sha256 "e225b31b9cb8b0bf4714888b8811ca4a8a66d0a3d7bd55c9fd2c5e473ca3383c"
 
   depends_on "node@24"
 
